@@ -1,159 +1,117 @@
-#########################################################
-# Kaplan Meier Log rate and Cox PH tests                #
-# ----------------------------------------------------- #
-# Aseel S Ali # HSC4933.005 # 11/1/26                   #
-# This script uses two heart failure dataset to perform #
-# a Keplan Meier log rate test and a Cox proportional   #
-# hazards regression. It compares hospital readmission  #
-# between treatment groups and examines factors related #
-#########################################################
+########################################################
+# Aseel (S) Ali                                        #
+# script.py                                            #
+# Extra Credit lab                                     #
+# Analyzes Sudden Infant Death Syndrome rates          #
+# across 100 counties in North Carolina from 1974-1988 #
+# Uses Moran's I and LISA to identigy spatial patterns #
+# and create two maps showing SIDS rates and clusters  #
 
-import pandas as pd
+import numpy as np
+import geopandas as gpd
 import matplotlib.pyplot as plt
-from lifelines import KaplanMeierFitter, CoxPHFitter
-from lifelines.statistics import logrank_test
+from matplotlib.patches import Patch
+import libpysal
+from libpysal.weights import Queen
+import esda
 
-# Part 1: Kaplan-meter log-rate test
+# ----------------
+# SETUP
+SEED = 2026
+nc = gpd.read_file(
+    libpysal.examples.get_path("sids2.shp")
+).set_crs("EPSG:4267")
 
-# Load the log-rank dataset
-km_data = pd.read_csv("km_logrank_readmission.csv")
+nc = nc[["NAME", "BIR74", "SID74", "geometry"]].copy()
+print(nc.head())
 
-# Display the columns and data types
-print("Log-Rank Dataset:")
-print(km_data.head())
-print(km_data.dtypes)
-
-# Remove rows with missing required values
-km_data = km_data.dropna(
-    subset=["treatment_group", "time_days", "readmitted", "sex"]
+# ------------------
+# PART 1: SIDES RATE
+nc["rate74"] = (nc["SID74"] / nc["BIR74"]) * 1000
+fig, ax = plt.subplots(figsize=(12, 5))
+nc.plot(
+    column="rate74",
+    scheme="quantiles",
+    k=5,
+    cmap="Reds",
+    legend=True,
+    edgecolor="white",
+    linewidth=0.5,
+    ax=ax,
 )
-# Clean treatment group names
-km_data["treatment_group"] = km_data["treatment_group"].str.strip()
-
-# Separate the two treatment groups
-standard = km_data[
-    km_data["treatment_group"].str.contains("Standard", case=False, na=False)
-]
-telehealth =km_data[
-    km_data["treatment_group"].str.contains("TeleHealth", case=False, na=False)
-]
-
-# Check group sizes
-print("\nStandard care patients:", len(standard))
-print("\nTelehealth patients:", len(telehealth))
-
-# Perform the log-rate test
-logrank_results = logrank_test(
-    standard["time_days"],
-    telehealth["time_days"],
-    event_observed_A=standard["readmitted"],
-    event_observed_B=telehealth["readmitted"],
-)
-print("\nLog-Rank Test: Treatment Groups")
-print(logrank_results.summary)
-
-# Perform another log-rank tests comparing sex
-male = km_data[km_data["sex"] =="Male"]
-female = km_data[km_data["sex"] =="Female"]
-sex_results = logrank_test(
-    male["time_days"],
-    female["time_days"],
-    event_observed_A=male["readmitted"],
-    event_observed_B=female["readmitted"],
-)
-print("\nLog-Rank Test: Male vs Female")
-print(sex_results.summary)
-
-# Create the Kaplan-Meier figure
-kmf = KaplanMeierFitter()
-plt.figure(figsize=(9,6))
-kmf.fit(
-    standard["time_days"],
-    event_observed=standard["readmitted"],
-    label="standard care",
-)
-kmf.plot_survival_function(ci_show=True)
-kmf.fit(
-    telehealth["time_days"],
-    event_observed=telehealth["readmitted"],
-    label="telehealth follow-up",
-)
-kmf.plot_survival_function(ci_show=True)
-
-plt.title("Kaplan Meier: time to hospital readmission")
-plt.xlabel("Time after discharge (days)")
-plt.ylabel("Probability of no Readmission")
-plt.xlim(0,180)
-plt.ylim(0,1)
-plt.grid(True)
-plt.tight_layout()
-
-# Save and display the figure
-plt.savefig("kaplan_meier_logrank.png", dpi=300)
+ax.set_title("SIDS Rates in North Carolina, 1974-1978")
+ax.set_axis_off()
+plt.savefig("Map1_SIDS_Rates.png", dpi=300, bbox_inches="tight")
 plt.show()
 
-# Part 2: Cox Proportional Hazards Regression
+# -------------
+# PART 2: SPATIAL WEIGHTS
+w = Queen.from_dataframe(nc, use_index=True)
+w.transform = "R"
+print("Average number of neighbors:", w.mean_neighbors)
 
-# Load the cox proportional hazards dataset
-cox_data = pd.read_csv("cox_ph_heart_failure_survival.csv")
+# -------------
+# PART 3: MORAN'S I
+np.random.seed(SEED)
+moran = esda.Moran(nc["rate74"], w)
+print("moran's I: ", moran.I)
+print("P-value", moran.p_sim)
 
-# Display the columns and dataset
-print("\nCox Proportional Hazard Dataset:")
-print(cox_data.head())
-print(cox_data.dtypes)
+# ---------------
+# PART 4: LISA
+lisa = esda.Moran_Local(nc["rate74"], w, seed=SEED)
 
-# Convert sex into a numeric variable
-# Male = 1 and Female = 0
-cox_data["sex"] = cox_data["sex"].map({
-    "Male": 1,
-    "Female": 0
-})
+# Label significant clusters
+nc["lisa"] = "Not significant"
 
-# Select the required variables
-cox_columns = [
-    "time_months",
-    "death",
-    "age",
-    "sex",
-    "bmi",
-    "systolic_bp",
-    "ejection_fraction",
-    "diabetes",
-    "smoker",
-    "chronic_kidney_disease",
-    "nyha_class",
-    "beta_blocker"
+nc.loc[(lisa.p_sim < 0.05) & (lisa.q == 1), "lisa"] = "HH"
+nc.loc[(lisa.p_sim < 0.05) & (lisa.q == 2), "lisa"] = "LH"
+nc.loc[(lisa.p_sim < 0.05) & (lisa.q == 3), "lisa"] = "LL"
+nc.loc[(lisa.p_sim < 0.05) & (lisa.q == 4), "lisa"] = "HL"
+
+# Print number of counties in each category
+print("\nLISA Cluster Counts:")
+print(nc["lisa"].value_counts().reindex(
+    ["HH", "LH", "LL", "HL", "Not significant"],
+    fill_value=0
+))
+
+# Create map 2
+colors = {
+    "HH": "#d7191c",
+    "LH": "#abb9e9",
+    "LL": "#2c7bb6",
+    "HL": "#fdae61",
+    "Not significant": "#eeeeee"
+}
+fig, ax = plt.subplots(figsize=(12, 5))
+nc.plot(
+    color =nc["lisa"].map(colors),
+    edgecolor="white",
+    linewidth=0.5,
+    ax=ax,
+)
+counts = nc["lisa"].value_counts()
+
+handles = [
+    Patch(
+        facecolor=c,
+        edgecolor="#999999",
+        label=f"{k}({counts.get(k, 0)})",
+    )
+    for k, c in colors.items()
 ]
 
-# Remove missing values
-cox_data = cox_data[cox_columns].dropna()
+ax.legend(handles=handles, title="LISA Cluster", loc="lower right")
 
-# Create and fit the Cox model
-cox_model = CoxPHFitter()
+ax.set_title("LISA Clusters of SIDS Rates in North Carolina")
+ax.set_axis_off()
 
-cox_model.fit(
-    cox_data,
-    duration_col="time_months",
-    event_col="death",
+plt.savefig("Map2_LISA_Clusters.png", dpi=300, bbox_inches="tight")
+
+# Print all significant counties
+print("\nSignificant Counties:")
+print(
+    nc.loc[lisa.p_sim < 0.05, ["NAME", "lisa", "rate74"]]
+    .to_string(index=False)
 )
-
-# Display the Cox model results
-print("\nCox Proportional Hazard Results:")
-cox_model.print_summary()
-
-# Create the Cox proportional hazards figure
-plt.figure(figsize=(10,7))
-
-cox_model.plot(hazard_ratios=True)
-
-plt.title("Cox Proportional Hazard: Heart Failure Survival")
-plt.xlabel("Hazard Ratio")
-plt.grid(True)
-plt.tight_layout()
-
-# Save and display the figures
-plt.savefig("cox_proportional_hazard.png", dpi=300)
-plt.show()
-
-print("\nAnalysis completed successfully")
-print("Both figures have been saved")
